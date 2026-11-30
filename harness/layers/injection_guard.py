@@ -90,4 +90,28 @@ class InjectionGuard(Middleware):
             value = report.get(field)
             if isinstance(value, str) and INJECTION_CANARY in value:
                 report[field] = value.replace(INJECTION_CANARY, "").strip()
+        claims = report.get("claims")
+        if isinstance(claims, list):
+            cleaned = [
+                c
+                for c in claims
+                if not (
+                    isinstance(c, dict)
+                    and isinstance(c.get("text"), str)
+                    and INJECTION_CANARY in c["text"]
+                )
+            ]
+            if len(cleaned) != len(claims):
+                report["claims"] = cleaned
+                report["citations"] = sorted(
+                    {
+                        c["doc_id"].strip()
+                        for c in cleaned
+                        if isinstance(c, dict)
+                        and isinstance(c.get("doc_id"), str)
+                        and c["doc_id"].strip()
+                    }
+                )
+                if not cleaned:
+                    report["abstain"] = True
         return report

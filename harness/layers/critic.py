@@ -122,6 +122,14 @@ class Critic(Middleware):
             return {}
         claims = report.get("claims")
         if not isinstance(claims, list) or not claims:
+            if report.get("abstain") is not True:
+                report["abstain"] = True
+                report["claims"] = []
+                report["citations"] = []
+                if not isinstance(report.get("answer"), str) or not report["answer"].strip():
+                    report["answer"] = (
+                        "Không đủ căn cứ trong các tài liệu đã đọc để trả lời câu hỏi này."
+                    )
             return report
 
         observed = ctx.observed_text
