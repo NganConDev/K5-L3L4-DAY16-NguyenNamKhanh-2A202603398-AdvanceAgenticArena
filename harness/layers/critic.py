@@ -227,7 +227,7 @@ class Critic(Middleware):
                             {"text": right, "doc_id": fallback_id},
                         )
                         break
-                start = idx + len(_FUSE_SEPARATOR)
+                start = idx + 1
 
             if split_pair is not None:
                 add_claim(split_pair[0])
