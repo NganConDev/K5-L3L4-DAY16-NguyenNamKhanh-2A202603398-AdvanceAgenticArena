@@ -114,12 +114,31 @@ class CitationChecker(Middleware):
 
             current_id = doc_id.strip() if isinstance(doc_id, str) else ""
             current_doc = ctx.corpus.get(current_id) if current_id else None
+            if current_doc is None and current_id:
+                # Chấp nhận dạng lệch hoa/thường hoặc thiếu số 0 ở đầu (vd: doc-4 -> doc-0004)
+                normalized_id = current_id.lower().strip("[]")
+                current_doc = next(
+                    (
+                        d
+                        for d in seen_id_docs
+                        if d.doc_id.lower() == normalized_id
+                        or (
+                            normalized_id.startswith("doc-")
+                            and normalized_id[4:].isdigit()
+                            and d.doc_id == f"doc-{int(normalized_id[4:]):04d}"
+                        )
+                    ),
+                    None,
+                )
             if (
                 current_doc is not None
                 and current_doc.doc_id in observed
                 and _doc_supports_line(current_doc, text)
             ):
-                updated.append(claim)
+                if doc_id == current_doc.doc_id:
+                    updated.append(claim)
+                else:
+                    updated.append({**claim, "doc_id": current_doc.doc_id})
                 continue
 
             matched = next(

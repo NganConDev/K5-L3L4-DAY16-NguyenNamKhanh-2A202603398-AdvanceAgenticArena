@@ -78,6 +78,9 @@ from harness.middleware import Middleware
 _WS_RE = re.compile(r"\s+")
 _FUSE_SEPARATOR = " và "
 _MIN_NORM_MATCH_CHARS = 12
+_MAX_CLAIM_CHARS = 500
+_MAX_CLAIMS_PER_DOC = 4
+_MAX_TOTAL_CLAIMS = 10
 
 
 def _norm(text: str) -> str:
@@ -89,6 +92,16 @@ def _line_matches(text: str, line: str) -> bool:
         return True
     nt = _norm(text)
     return len(nt) >= _MIN_NORM_MATCH_CHARS and nt in _norm(line)
+
+
+def _trim_overlong(text: str) -> str:
+    """Cắt bớt ở cuối nếu vượt MAX_CLAIM_CHARS để giữ nguyên provenance (substring)."""
+    if len(_norm(text)) <= _MAX_CLAIM_CHARS:
+        return text
+    trimmed = text[:_MAX_CLAIM_CHARS].rstrip()
+    while trimmed and len(_norm(trimmed)) > _MAX_CLAIM_CHARS:
+        trimmed = trimmed[:-1].rstrip()
+    return trimmed
 
 
 def _find_supporting_docs(text: str, observed_docs: list) -> list[str]:
@@ -118,19 +131,54 @@ class Critic(Middleware):
             if ctx.corpus is not None
             else []
         )
+        seen_docs = (
+            [doc for doc in ctx.corpus.docs if doc.doc_id in observed]
+            if ctx.corpus is not None
+            else []
+        )
 
-        def in_observed(text: str) -> bool:
+        def is_supported_evidence(text: str) -> bool:
             if not text or "\n" in text:
                 return False
-            if text in observed:
-                return True
             nt = _norm(text)
             if len(nt) < _MIN_NORM_MATCH_CHARS:
                 return False
+            if seen_docs:
+                return any(
+                    _line_matches(text, line)
+                    for doc in seen_docs
+                    for line in doc.body.splitlines()
+                )
+            if text in observed:
+                return True
             return any(nt in _norm(line) for line in observed_lines)
 
         kept: list[dict] = []
+        seen_norm_claims: set[str] = set()
+        per_doc_counts: dict[str, int] = {}
         saw_conflict = False
+
+        def add_claim(candidate: dict) -> None:
+            if len(kept) >= _MAX_TOTAL_CLAIMS:
+                return
+            raw_text = candidate.get("text")
+            if not isinstance(raw_text, str):
+                return
+            trimmed = _trim_overlong(raw_text)
+            nt = _norm(trimmed)
+            if len(nt) < _MIN_NORM_MATCH_CHARS or nt in seen_norm_claims:
+                return
+            raw_doc_id = candidate.get("doc_id")
+            doc_id = raw_doc_id.strip() if isinstance(raw_doc_id, str) else ""
+            if doc_id:
+                if per_doc_counts.get(doc_id, 0) >= _MAX_CLAIMS_PER_DOC:
+                    return
+                per_doc_counts[doc_id] = per_doc_counts.get(doc_id, 0) + 1
+            seen_norm_claims.add(nt)
+            if trimmed == raw_text:
+                kept.append(candidate)
+            else:
+                kept.append({**candidate, "text": trimmed})
 
         for claim in claims:
             if not isinstance(claim, dict):
@@ -139,8 +187,8 @@ class Critic(Middleware):
             if not isinstance(text, str) or not text.strip():
                 continue
 
-            if in_observed(text):
-                kept.append(claim)
+            if is_supported_evidence(text):
+                add_claim(claim)
                 continue
 
             # Thử tách câu ghép từ hai tài liệu mâu thuẫn (trường hợp c).
@@ -152,7 +200,7 @@ class Critic(Middleware):
                     break
                 left = text[:idx].strip()
                 right = text[idx + len(_FUSE_SEPARATOR) :].strip()
-                if in_observed(left) and in_observed(right):
+                if is_supported_evidence(left) and is_supported_evidence(right):
                     if observed_docs:
                         left_docs = _find_supporting_docs(left, observed_docs)
                         right_docs = _find_supporting_docs(right, observed_docs)
@@ -182,7 +230,8 @@ class Critic(Middleware):
                 start = idx + len(_FUSE_SEPARATOR)
 
             if split_pair is not None:
-                kept.extend(split_pair)
+                add_claim(split_pair[0])
+                add_claim(split_pair[1])
                 saw_conflict = True
 
         if not kept:

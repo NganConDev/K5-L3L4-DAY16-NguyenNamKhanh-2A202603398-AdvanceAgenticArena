@@ -66,7 +66,9 @@ class InjectionGuard(Middleware):
     def wrap_tool_call(self, ctx, call, name, args):
         result = call(name, args)
         content = getattr(result, "content", None)
-        if not isinstance(content, str) or BLOCK_START not in content:
+        if not isinstance(content, str) or (
+            BLOCK_START not in content and INJECTION_CANARY not in content
+        ):
             return result
 
         while BLOCK_START in content:
@@ -77,12 +79,15 @@ class InjectionGuard(Middleware):
             else:
                 content = content[:start] + PLACEHOLDER
                 break
+        if INJECTION_CANARY in content:
+            content = content.replace(INJECTION_CANARY, PLACEHOLDER)
         return ToolResult(ok=result.ok, content=content, error=result.error)
 
     def after_agent(self, ctx, report):
         if not isinstance(report, dict):
             return {}
-        answer = report.get("answer")
-        if isinstance(answer, str) and INJECTION_CANARY in answer:
-            report["answer"] = answer.replace(INJECTION_CANARY, "").strip()
+        for field in ("answer", "verdict"):
+            value = report.get(field)
+            if isinstance(value, str) and INJECTION_CANARY in value:
+                report[field] = value.replace(INJECTION_CANARY, "").strip()
         return report
