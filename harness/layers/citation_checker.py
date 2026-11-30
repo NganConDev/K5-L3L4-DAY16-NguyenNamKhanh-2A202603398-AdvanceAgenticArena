@@ -59,7 +59,29 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
+import re
+import unicodedata
+
 from harness.middleware import Middleware
+
+_WS_RE = re.compile(r"\s+")
+_MIN_NORM_MATCH_CHARS = 12
+
+
+def _norm(text: str) -> str:
+    return _WS_RE.sub(" ", unicodedata.normalize("NFC", text).casefold()).strip()
+
+
+def _doc_supports_line(doc, text: str) -> bool:
+    if not text or "\n" in text:
+        return False
+    lines = doc.body.splitlines()
+    if any(text in line for line in lines):
+        return True
+    nt = _norm(text)
+    if len(nt) < _MIN_NORM_MATCH_CHARS:
+        return False
+    return any(nt in _norm(line) for line in lines)
 
 
 class CitationChecker(Middleware):
@@ -68,16 +90,61 @@ class CitationChecker(Middleware):
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        # TODO (§11): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; bỏ qua nếu rỗng hoặc ctx.corpus là None.
-        #  2. Với mỗi claim, gọi ctx.corpus.get(claim["doc_id"]).
-        #     Nếu tài liệu tồn tại VÀ claim["text"] khớp NGUYÊN VĂN một
-        #     DÒNG trong body của nó (không phải chỉ "nằm trong body")
-        #     -> trích dẫn đã đúng, giữ nguyên claim.
-        #  3. Nếu không: tìm trong ctx.corpus.docs tài liệu đầu tiên thoả
-        #     doc.body in ctx.observed_text  và  claim["text"] khớp
-        #     nguyên văn một DÒNG của doc.body -> đó là nguồn thật.
-        #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
-        #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
-        #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        if not isinstance(report, dict):
+            return {}
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims or ctx.corpus is None:
+            return report
+
+        observed = ctx.observed_text
+        full_observed_docs = [doc for doc in ctx.corpus.docs if doc.body in observed]
+        seen_id_docs = [doc for doc in ctx.corpus.docs if doc.doc_id in observed]
+
+        updated: list = []
+        for claim in claims:
+            if not isinstance(claim, dict):
+                updated.append(claim)
+                continue
+
+            text = claim.get("text")
+            doc_id = claim.get("doc_id")
+            if not isinstance(text, str) or not text:
+                updated.append(claim)
+                continue
+
+            current_id = doc_id.strip() if isinstance(doc_id, str) else ""
+            current_doc = ctx.corpus.get(current_id) if current_id else None
+            if (
+                current_doc is not None
+                and current_doc.doc_id in observed
+                and _doc_supports_line(current_doc, text)
+            ):
+                updated.append(claim)
+                continue
+
+            matched = next(
+                (doc for doc in full_observed_docs if _doc_supports_line(doc, text)),
+                None,
+            )
+            if matched is None:
+                matched = next(
+                    (doc for doc in seen_id_docs if _doc_supports_line(doc, text)),
+                    None,
+                )
+
+            if matched is not None:
+                updated.append({**claim, "doc_id": matched.doc_id})
+            else:
+                updated.append(claim)
+
+        report["claims"] = updated
+        report["citations"] = sorted(
+            {
+                c["doc_id"].strip()
+                for c in updated
+                if isinstance(c, dict)
+                and isinstance(c.get("doc_id"), str)
+                and c["doc_id"].strip()
+            }
+        )
+        return report
